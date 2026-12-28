@@ -18,7 +18,7 @@ jobs:
           distribution: temurin
           java-version: 17
 
-      - name: Unzip & Build
+      - name: Unzip, Inject APRO BC & Build
         run: |
           mkdir -p project
           unzip -q *.zip -d project
@@ -30,23 +30,50 @@ jobs:
           fi
           cd "$(dirname "$WRAPPER")"
 
+          # Auto-fix style kalau kurang
           THEMES=$(find . -path "*/res/values/*themes*.xml" -o -path "*/res/values/*styles*.xml" | head -n 1)
-          if [ -z "$THEMES" ]; then
-            mkdir -p app/src/main/res/values
-            THEMES="app/src/main/res/values/themes.xml"
-            printf '<resources></resources>\n' > "$THEMES"
+          if [ -n "$THEMES" ]; then
+            if ! grep -q 'name="Theme.AxioIsland"' "$THEMES"; then
+              sed -i 's|</resources>|<style name="Theme.AxioIsland" parent="Theme.MaterialComponents.DayNight.NoActionBar" /></resources>|' "$THEMES"
+            fi
           fi
-          echo "Themes file: $THEMES"
 
-          if ! grep -q 'name="Theme.AxioIsland"' "$THEMES"; then
-            sed -i 's|</resources>|<style name="Theme.AxioIsland" parent="Theme.MaterialComponents.DayNight.NoActionBar" /></resources>|' "$THEMES"
-          fi
-          if ! grep -q 'name="AxioIsland"' "$THEMES"; then
-            sed -i 's|</resources>|<style name="AxioIsland" parent="Theme.AxioIsland" /></resources>|' "$THEMES"
-          fi
-          if ! grep -q 'name="Axio"' "$THEMES"; then
-            sed -i 's|</resources>|<style name="Axio" parent="Theme.AxioIsland" /></resources>|' "$THEMES"
-          fi
+          # Injeksi APRO BC ke semua file Kotlin yang punya daftar com.whatsapp.w4b
+          python3 - <<'PY'
+          import glob, re, os
+
+          pkg = "com.mnwspro.manual"
+          label = "APRO BC"
+          modified = 0
+
+          for path in glob.glob("**/*.kt", recursive=True):
+              try:
+                  text = open(path, encoding="utf-8").read()
+              except Exception:
+                  continue
+              orig = text
+              if "com.whatsapp.w4b" not in text and "com.whatsapp" not in text:
+                  continue
+              if pkg in text:
+                  continue
+
+              if os.path.basename(path) == "TargetApps.kt":
+                  text = re.sub(r'(object\s+TargetApps\s*\{)', r'\1\n    const val APRO_BC = "com.mnwspro.manual"', text, count=1)
+                  text = re.sub(r'([A-Z_]+)\s+to\s+"WhatsApp Business",?', r'\1 to "WhatsApp Business",\n        APRO_BC to "APRO BC",', text, count=1)
+                  if "APRO_BC to" not in text:
+                      text = text.replace('"WhatsApp Business")', '"WhatsApp Business",\n        "APRO BC" to "com.mnwspro.manual")')
+              else:
+                  text = re.sub(r'("com\.whatsapp\.w4b"\s*,?)', r'\1 "' + pkg + '",', text)
+                  if pkg not in text:
+                      text = re.sub(r'("com\.whatsapp"\s*,?)', r'\1 "' + pkg + '",', text)
+
+              if text != orig:
+                  open(path, "w", encoding="utf-8").write(text)
+                  modified += 1
+                  print("Injected:", path)
+
+          print("Total modified files:", modified)
+          PY
 
           chmod +x gradlew
           ./gradlew assembleDebug
@@ -54,5 +81,5 @@ jobs:
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
-          name: axio-island-v4-debug-apk
+          name: axio-island-apro-debug-apk
           path: project/**/build/outputs/apk/debug/*.apk
