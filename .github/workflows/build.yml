@@ -20,25 +20,18 @@ jobs:
 
       - name: Unzip, Inject APRO BC & Build
         run: |
+          set -e
           mkdir -p project
-          unzip -q *.zip -d project
+          ZIPFILE=$(ls -1 *.zip | head -n 1)
+          echo "Unzipping $ZIPFILE"
+          unzip -q "$ZIPFILE" -d project
 
           WRAPPER=$(find project -maxdepth 4 -name gradlew | head -n 1)
           if [ -z "$WRAPPER" ]; then
-            echo "gradlew tidak ditemukan"
-            exit 1
+            echo "gradlew tidak ditemukan"; exit 1
           fi
           cd "$(dirname "$WRAPPER")"
 
-          # Auto-fix style kalau kurang
-          THEMES=$(find . -path "*/res/values/*themes*.xml" -o -path "*/res/values/*styles*.xml" | head -n 1)
-          if [ -n "$THEMES" ]; then
-            if ! grep -q 'name="Theme.AxioIsland"' "$THEMES"; then
-              sed -i 's|</resources>|<style name="Theme.AxioIsland" parent="Theme.MaterialComponents.DayNight.NoActionBar" /></resources>|' "$THEMES"
-            fi
-          fi
-
-          # Injeksi APRO BC ke semua file Kotlin yang punya daftar com.whatsapp.w4b
           python3 - <<'PY'
           import glob, re, os
 
@@ -47,36 +40,55 @@ jobs:
           modified = 0
 
           for path in glob.glob("**/*.kt", recursive=True):
-              try:
-                  text = open(path, encoding="utf-8").read()
-              except Exception:
+              if "com.whatsapp.w4b" not in open(path, encoding="utf-8", errors="ignore").read():
                   continue
-              orig = text
-              if "com.whatsapp.w4b" not in text and "com.whatsapp" not in text:
-                  continue
+              text = open(path, encoding="utf-8").read()
               if pkg in text:
                   continue
+              orig = text
 
-              if os.path.basename(path) == "TargetApps.kt":
-                  text = re.sub(r'(object\s+TargetApps\s*\{)', r'\1\n    const val APRO_BC = "com.mnwspro.manual"', text, count=1)
-                  text = re.sub(r'([A-Z_]+)\s+to\s+"WhatsApp Business",?', r'\1 to "WhatsApp Business",\n        APRO_BC to "APRO BC",', text, count=1)
-                  if "APRO_BC to" not in text:
-                      text = text.replace('"WhatsApp Business")', '"WhatsApp Business",\n        "APRO BC" to "com.mnwspro.manual")')
-              else:
-                  text = re.sub(r'("com\.whatsapp\.w4b"\s*,?)', r'\1 "' + pkg + '",', text)
-                  if pkg not in text:
-                      text = re.sub(r'("com\.whatsapp"\s*,?)', r'\1 "' + pkg + '",', text)
+              # 1) Jika ada map "com.whatsapp.w4b" to "..." -> tambah entry map
+              if re.search(r'"com\.whatsapp\.w4b"\s+to\s+"[^"]+"', text):
+                  text = re.sub(
+                      r'("com\.whatsapp\.w4b"\s+to\s+"[^"]+"\s*,?)',
+                      r'\1\n        "' + pkg + '" to "' + label + '",',
+                      text,
+                      count=1
+                  )
+
+              # 2) Jika ada listOf / setOf / arrayOf berisi "com.whatsapp.w4b" -> tambah item list
+              elif re.search(r'(listOf|setOf|arrayOf|mutableListOf)\s*\([^)]*"com\.whatsapp\.w4b"', text, re.S):
+                  text = re.sub(
+                      r'("com\.whatsapp\.w4b"\s*,?)',
+                      r'\1 "' + pkg + '",',
+                      text,
+                      count=1
+                  )
+                  # rapikan kalau ada trailing comma sebelum )
+                  text = text.replace(',)', ')')
+
+              # 3) Kalau bentuknya konstanta terpisah di TargetApps
+              if os.path.basename(path) == "TargetApps.kt" and pkg not in text:
+                  text = re.sub(
+                      r'(object\s+TargetApps\s*\{)',
+                      r'\1\n    const val APRO_BC = "' + pkg + '"',
+                      text,
+                      count=1
+                  )
 
               if text != orig:
                   open(path, "w", encoding="utf-8").write(text)
+                  print("Patched:", path)
                   modified += 1
-                  print("Injected:", path)
 
-          print("Total modified files:", modified)
+          print("Total patched files:", modified)
           PY
 
+          echo "=== Kotlin files containing target package ==="
+          grep -rn "com.mnwspro.manual" --include="*.kt" . || true
+
           chmod +x gradlew
-          ./gradlew assembleDebug
+          ./gradlew assembleDebug --stacktrace
 
       - name: Upload APK
         uses: actions/upload-artifact@v4
