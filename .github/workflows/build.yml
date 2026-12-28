@@ -1,0 +1,58 @@
+name: Build APK
+
+on:
+  push:
+    branches: [ main, master ]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+
+      - name: Unzip & Build
+        run: |
+          mkdir -p project
+          unzip -q *.zip -d project
+
+          WRAPPER=$(find project -maxdepth 4 -name gradlew | head -n 1)
+          if [ -z "$WRAPPER" ]; then
+            echo "gradlew tidak ditemukan"
+            exit 1
+          fi
+          cd "$(dirname "$WRAPPER")"
+
+          THEMES=$(find . -path "*/res/values/*themes*.xml" -o -path "*/res/values/*styles*.xml" | head -n 1)
+          if [ -z "$THEMES" ]; then
+            mkdir -p app/src/main/res/values
+            THEMES="app/src/main/res/values/themes.xml"
+            printf '<resources></resources>\n' > "$THEMES"
+          fi
+          echo "Themes file: $THEMES"
+
+          if ! grep -q 'name="Theme.AxioIsland"' "$THEMES"; then
+            sed -i 's|</resources>|<style name="Theme.AxioIsland" parent="Theme.MaterialComponents.DayNight.NoActionBar" /></resources>|' "$THEMES"
+          fi
+          if ! grep -q 'name="AxioIsland"' "$THEMES"; then
+            sed -i 's|</resources>|<style name="AxioIsland" parent="Theme.AxioIsland" /></resources>|' "$THEMES"
+          fi
+          if ! grep -q 'name="Axio"' "$THEMES"; then
+            sed -i 's|</resources>|<style name="Axio" parent="Theme.AxioIsland" /></resources>|' "$THEMES"
+          fi
+
+          chmod +x gradlew
+          ./gradlew assembleDebug
+
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: axio-island-v4-debug-apk
+          path: project/**/build/outputs/apk/debug/*.apk
